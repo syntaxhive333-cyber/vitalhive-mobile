@@ -11,7 +11,13 @@
       "permissions": [
         "android.permission.ACTIVITY_RECOGNITION",
         "android.permission.READ_MEDIA_IMAGES",
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.health.READ_STEPS",
+        "android.permission.health.READ_DISTANCE",
+        "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
+        "android.permission.health.READ_EXERCISE",
+        "android.permission.health.READ_SPEED",
+        "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
       ]
     },
     "extra": {
@@ -57,7 +63,17 @@
           "resizeMode": "contain",
           "backgroundColor": "#0b6b5c"
         }
-      ]
+      ],
+      "expo-background-task",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      "react-native-health-connect"
     ],
     "runtimeVersion": {
       "policy": "appVersion"
@@ -71,7 +87,7 @@
       "url": "https://u.expo.dev/3f407948-fad0-47c5-b88e-2f3597b74b67"
     },
     "userInterfaceStyle": "light",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "web": {
       "favicon": "./assets/favicon.png"
     },

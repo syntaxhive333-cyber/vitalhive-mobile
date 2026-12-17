@@ -222,4 +222,146 @@ ok('food scan strings exist in English and Urdu, fmt fills vars', () => {
   assert.strictEqual(pure.fmt('Today: {count} meals · ~{kcal} kcal', { count: 2, kcal: 900 }), 'Today: 2 meals · ~900 kcal');
 });
 
+ok('stride height-based with 0.75m default, cadence speed', () => {
+  assert.strictEqual(pure.strideMeters(null), 0.75);
+  assert.strictEqual(pure.strideMeters(175), 0.724);
+  assert.strictEqual(pure.stepsToKm(10000, null), 7.5);
+  // 100 steps/min x 0.724 m = 4.34 km/h
+  assert.strictEqual(pure.cadenceSpeedKmh(100, 175), 4.3);
+  assert.strictEqual(pure.cadenceSpeedKmh(0, 175), 0);
+  assert.strictEqual(pure.speedFromDistanceTime(5, 60), 5);
+  assert.strictEqual(pure.speedFromDistanceTime(5, 0), 0);
+  assert.strictEqual(pure.estimateActiveMinutes(5230), 52);
+});
+
+ok('pedometer auto-save debounce: 50 steps or 30s', () => {
+  assert.strictEqual(pure.shouldAutoSavePedometer(1000, 1049, 0, 10000), false);
+  assert.strictEqual(pure.shouldAutoSavePedometer(1000, 1050, 0, 10000), true);
+  assert.strictEqual(pure.shouldAutoSavePedometer(1000, 1010, 0, 30000), true);
+  assert.strictEqual(pure.shouldAutoSavePedometer(1000, 1000, 0, 999999), false);
+});
+
+ok('Health Connect aggregate buckets parse per day', () => {
+  const days = pure.aggregateHealthConnect({
+    stepsBuckets: [
+      { startTime: '2026-12-16T00:00:00', endTime: '2026-12-17T00:00:00', result: { COUNT_TOTAL: 8200 } },
+      { startTime: '2026-12-17T00:00:00', endTime: '2026-12-18T00:00:00', result: { COUNT_TOTAL: 3400 } },
+    ],
+    distanceBuckets: [
+      { startTime: '2026-12-17T00:00:00', result: { DISTANCE: { inMeters: 2510, inKilometers: 2.51 } } },
+    ],
+    caloriesBuckets: [
+      { startTime: '2026-12-17T00:00:00', result: { ACTIVE_CALORIES_TOTAL: { inKilocalories: 148, inCalories: 148000 } } },
+    ],
+    exerciseBuckets: [
+      { startTime: '2026-12-17T00:00:00', result: { EXERCISE_DURATION_TOTAL: { inSeconds: 1800 } } },
+    ],
+    speedBuckets: [
+      { startTime: '2026-12-17T00:00:00', result: {
+        SPEED_AVG: { inKilometersPerHour: 5.0, inMetersPerSecond: 1.39 },
+        SPEED_MAX: { inKilometersPerHour: 8.2, inMetersPerSecond: 2.28 },
+      } },
+    ],
+  });
+  assert.strictEqual(days['2026-12-16'].steps, 8200);
+  assert.strictEqual(days['2026-12-17'].steps, 3400);
+  assert.strictEqual(days['2026-12-17'].distanceKm, 2.51);
+  assert.strictEqual(days['2026-12-17'].calories, 148);
+  assert.strictEqual(days['2026-12-17'].activeMinutes, 30);
+  assert.strictEqual(days['2026-12-17'].avgSpeedKmh, 5);
+  assert.strictEqual(days['2026-12-17'].maxSpeedKmh, 8.2);
+});
+
+ok('Health Connect raw records bucket and split across midnight', () => {
+  // Local times: build from local components so the test is timezone-safe.
+  const start = new Date(2026, 11, 16, 23, 30).toISOString();
+  const end = new Date(2026, 11, 17, 0, 30).toISOString();
+  const days = pure.aggregateHealthConnect({
+    stepsRecords: [{ startTime: start, endTime: end, count: 600 }],
+    distanceRecords: [{ startTime: start, endTime: end, distance: { inMeters: 420, inKilometers: 0.42 } }],
+    caloriesRecords: [{ startTime: start, endTime: end, energy: { inKilocalories: 30 } }],
+    exerciseRecords: [{ startTime: start, endTime: end, exerciseType: 79 }],
+    speedRecords: [{ startTime: start, endTime: end, samples: [
+      { time: start, speed: { inKilometersPerHour: 4 } },
+      { time: end, speed: { inKilometersPerHour: 6 } },
+    ] }],
+  });
+  assert.strictEqual(days['2026-12-16'].steps, 300);
+  assert.strictEqual(days['2026-12-17'].steps, 300);
+  assert.strictEqual(days['2026-12-16'].distanceKm, 0.21);
+  assert.strictEqual(days['2026-12-17'].calories, 15);
+  assert.strictEqual(days['2026-12-16'].activeMinutes, 30);
+  assert.strictEqual(days['2026-12-17'].activeMinutes, 30);
+  assert.strictEqual(days['2026-12-16'].maxSpeedKmh, 4);
+  assert.strictEqual(days['2026-12-17'].maxSpeedKmh, 6);
+});
+
+ok('aggregate vs raw records take max, never sum (no double count)', () => {
+  const days = pure.aggregateHealthConnect({
+    stepsBuckets: [{ startTime: '2026-12-17T00:00:00', result: { COUNT_TOTAL: 5000 } }],
+    stepsRecords: [{
+      startTime: new Date(2026, 11, 17, 9, 0).toISOString(),
+      endTime: new Date(2026, 11, 17, 10, 0).toISOString(), count: 4800,
+    }],
+  });
+  assert.strictEqual(days['2026-12-17'].steps, 5000);
+});
+
+ok('avg speed derived from exercise distance/time without Speed records', () => {
+  const days = pure.aggregateHealthConnect({
+    distanceBuckets: [{ startTime: '2026-12-17T00:00:00', result: { DISTANCE: { inKilometers: 3 } } }],
+    exerciseBuckets: [{ startTime: '2026-12-17T00:00:00', result: { EXERCISE_DURATION_TOTAL: { inSeconds: 1800 } } }],
+  });
+  assert.strictEqual(days['2026-12-17'].avgSpeedKmh, 6);
+});
+
+ok('mergeTrackedDay max-merges and preserves other fields', () => {
+  const merged = pure.mergeTrackedDay(
+    { date: '2026-12-17', steps: 6000, distanceKm: 4.1, calories: 200, activeMinutes: 45, waterMl: 1500, mood: 4 },
+    { date: '2026-12-17', steps: 5200, distanceKm: 4.6, calories: 180, activeMinutes: 30, avgSpeedKmh: 5.2, maxSpeedKmh: 7.9 },
+  );
+  assert.strictEqual(merged.steps, 6000); // server/pedometer higher wins
+  assert.strictEqual(merged.distanceKm, 4.6); // Health Connect higher wins
+  assert.strictEqual(merged.calories, 200);
+  assert.strictEqual(merged.activeMinutes, 45);
+  assert.strictEqual(merged.waterMl, 1500);
+  assert.strictEqual(merged.mood, 4);
+  assert.strictEqual(merged.maxSpeedKmh, 7.9);
+  const fresh = pure.mergeTrackedDay(null, { date: '2026-12-17', steps: 10 });
+  assert.strictEqual(fresh.steps, 10);
+});
+
+ok('activity payload carries tracking source and speed', () => {
+  const payload = pure.buildActivityPayload(
+    { date: '2026-12-17', steps: 3400.4, distanceKm: 2.514, calories: 148, activeMinutes: 30, avgSpeedKmh: 5.04, maxSpeedKmh: 8.21 },
+    'health_connect',
+  );
+  assert.strictEqual(payload.tracking_source, 'health_connect');
+  assert.strictEqual(payload.steps, 3400);
+  assert.strictEqual(payload.distanceKm, 2.51);
+  assert.strictEqual(payload.avgSpeedKmh, 5);
+  assert.strictEqual(payload.max_speed_kmh, 8.2);
+  assert.strictEqual(pure.hasTrackedData({ steps: 0, distanceKm: 0 }), false);
+  assert.strictEqual(pure.hasTrackedData({ steps: 1 }), true);
+});
+
+ok('bucketDayKey local bucket vs instant', () => {
+  assert.strictEqual(pure.bucketDayKey('2026-12-17T00:00:00'), '2026-12-17');
+  const instant = new Date(2026, 11, 17, 23, 30).toISOString();
+  assert.strictEqual(pure.bucketDayKey(instant), '2026-12-17');
+  assert.strictEqual(pure.bucketDayKey(null), null);
+  assert.strictEqual(pure.bucketDayKey('not-a-date'), null);
+});
+
+ok('tracking strings exist in English and Urdu', () => {
+  const keys = ['autoTracking', 'turnOnTracking', 'hcConnected', 'hcDenied', 'hcUnavailable',
+    'getHealthConnect', 'lastSynced', 'distance', 'speed', 'correction', 'backgroundNote'];
+  keys.forEach((k) => {
+    assert.ok(pure.STRINGS.en[k], 'en ' + k);
+    assert.ok(pure.STRINGS.ur[k], 'ur ' + k);
+    assert.notStrictEqual(pure.STRINGS.ur[k], pure.STRINGS.en[k], 'ur differs ' + k);
+  });
+});
+
+
 console.log('\n' + passed + ' tests passed');

@@ -7,7 +7,7 @@ floating tab bar with a raised centre AI Coach button.
 ## Screens
 
 Welcome & Goals (onboarding) · Today (animated Health Score ring + AI Morning Plan + missions) ·
-Activity (7-day chart, live step counting) · AI Coach chat · Food & Water (AI Food Scan +
+Activity (7-day chart, automatic tracking) · AI Coach chat · Food & Water (AI Food Scan +
 Meal Journal, desi food estimates, animated water) · Sleep & Mind (sleep log, mood, breathing) · Workouts with guided player ·
 Progress/Profile (weight graph, badges, medicine reminders, English/Urdu).
 
@@ -46,8 +46,42 @@ as `eas-build-pre-install`, so the repo only needs text files.
 
 ## Honest limits
 
-- Step counting uses the phone motion sensor while the app is open (Android pedometer
-  updates are not delivered in the background); manual entry is always available.
+- **Automatic activity tracking (v1.1.0, new APK required — native change, not OTA):**
+  steps/distance/speed/active minutes/active calories are detected and saved automatically,
+  phone in hand or pocket, app open or closed. No manual entry (only a small correction
+  option on Activity if the automatic count looks wrong).
+  - **Health Connect** (`react-native-health-connect` 5.2.0 — 6.x needs React Native 0.89,
+    Expo SDK 58 ships 0.88, so Expo apps must stay on 5.x; its Expo config plugin adds the
+    privacy-rationale intent + Android 14 `ViewPermissionUsageActivity` alias, and its Expo
+    activity handler registers the permission delegate — no `MainActivity` edit). Read-only
+    permissions requested from the Today/Activity "Turn on automatic tracking" card:
+    `READ_STEPS`, `READ_DISTANCE`, `READ_ACTIVE_CALORIES_BURNED`, `READ_EXERCISE`,
+    `READ_SPEED`, and `READ_HEALTH_DATA_IN_BACKGROUND` (when the device's Health Connect
+    supports it) so background sync may read while the app is closed. `minSdkVersion` is 26
+    (Health Connect requirement) via `expo-build-properties`. Health Connect only stores
+    data — another app/watch/phone sensor must write it; Android 14+ has it built in, older
+    phones need the Health Connect app (the card links to Play Store and falls back to
+    foreground counting when unavailable/denied).
+  - **Sync** (`lib/tracking.js`): on app open, on foreground resume, and periodically in the
+    background (`expo-background-task` + `expo-task-manager`, WorkManager, 60-minute minimum
+    interval, task defined at top level in `index.js` → `lib/tracking.js`). Each sync reads
+    today + last 7 days of daily aggregates (Steps/Distance/ActiveCaloriesBurned/
+    ExerciseSession/Speed) plus exercise sessions, merges with server/local totals via
+    `max()` so nothing double-counts or shrinks, and POSTs `/api/activity` with
+    `tracking_source:"health_connect"`, `avgSpeedKmh`/`maxSpeedKmh` (Speed records, else
+    derived from exercise distance/time). Last-synced is persisted and shown in the UI.
+    **Android may defer background work** (Doze/battery) — intervals are a floor, not a
+    schedule; opening the app always syncs immediately. The background task no-ops safely
+    when signed out or permission is missing.
+  - **Live foreground pedometer** (`expo-sensors` `Pedometer.watchStepCount`,
+    `ACTIVITY_RECOGNITION`): instant steps while open, distance from height-based stride
+    (0.75 m default), current speed in km/h from cadence (labelled as a cadence estimate;
+    no GPS), auto-saved debounced (50 steps or 30 s) with `tracking_source:"pedometer"`.
+    This is the fallback when Health Connect is unavailable/denied; pedometer updates are
+    not delivered while the app is backgrounded, which is exactly what Health Connect covers.
+  - Version is **1.1.0** (`app.json` + `package.json`); `runtimeVersion` policy is
+    `appVersion`, so this cannot reach the 1.0.0 APK by OTA — ship a new APK. For a Play
+    Store release, Health Connect data access must also be declared in Play Console.
 - AI Food Scan + Meal Journal: capture/upload a plate photo, optionally describe it, and
   `POST /api/food-scan` (server-side Google Gemini, `save: true`; no AI key in the app)
   returns the meal name/description, items, kcal + macro totals, meal health score,

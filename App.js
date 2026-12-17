@@ -23,6 +23,10 @@ import pure from './lib/pure';
 import { api, setToken, API_URL, ApiError } from './lib/api';
 import { saveToken, loadToken, clearToken, cacheGet, cacheSet } from './lib/storage';
 import { updateInfo, checkForUpdate, downloadUpdate, restartToInstall, launchUpdateCheck } from './lib/updates';
+import {
+  getHealthConnectStatus, requestHealthConnectPermissions, syncHealthConnect,
+  registerBackgroundSync, openHealthConnectSettings, openHealthConnectPlayStore,
+} from './lib/tracking';
 
 const {
   dateKey, addDays, lastNDays, DEFAULT_GOALS, healthScore, scoreLabel, streak: calcStreak,
@@ -31,6 +35,8 @@ const {
   eveningReview, coachFallback, t, PORTION_MULTIPLIERS, MACRO_DAILY_REF,
   normalizeFoodScan, scaleTotals, scaleBurn, formatMacro, healthBand,
   normalizeMealsList, normalizeMealDetail, fmt,
+  cadenceSpeedKmh, estimateActiveMinutes, shouldAutoSavePedometer,
+  mergeTrackedDay, buildActivityPayload,
 } = pure;
 
 // Approved design tokens
@@ -90,7 +96,7 @@ const MOODS = [
 ];
 
 function emptyDay(date) {
-  return { date, steps: 0, distanceKm: 0, calories: 0, activeMinutes: 0, waterMl: 0, sleepMinutes: 0, mood: null, weightKg: null, workouts: [] };
+  return { date, steps: 0, distanceKm: 0, calories: 0, activeMinutes: 0, avgSpeedKmh: 0, maxSpeedKmh: 0, waterMl: 0, sleepMinutes: 0, mood: null, weightKg: null, workouts: [] };
 }
 
 function useCountUp(target, duration = 1100) {
@@ -264,6 +270,89 @@ function SyncBanner({ ctx }) {
   );
 }
 
+function AutoTrackingCard({ ctx, compact }) {
+  const { lang, today, tracking, pedometer } = ctx;
+  const distanceKm = Math.max(today.distanceKm || 0, stepsToKm(today.steps || 0, ctx.profile.heightCm));
+  const calories = Math.max(today.calories || 0, stepsToCalories(today.steps || 0, ctx.profile.weightKg));
+  const liveSpeed = pedometer.status === 'active' && pedometer.speedKmh > 0 ? pedometer.speedKmh : 0;
+  const speed = liveSpeed || today.avgSpeedKmh || 0;
+  const connected = tracking.state === 'connected';
+  const statusLabel = connected
+    ? t(lang, 'hcConnected')
+    : tracking.state === 'unavailable' || tracking.state === 'update_required'
+      ? t(lang, 'foregroundOnly')
+      : t(lang, 'hcPermissionNeeded');
+  const body = connected
+    ? t(lang, 'hcConnectedBody')
+    : tracking.state === 'denied'
+      ? t(lang, 'hcDenied')
+      : tracking.state === 'unavailable'
+        ? t(lang, 'hcUnavailable')
+        : tracking.state === 'update_required'
+          ? t(lang, 'hcUpdateRequired')
+          : t(lang, 'trackingIntro');
+  const lastSynced = tracking.lastSynced
+    ? t(lang, 'lastSynced') + ': ' + new Date(tracking.lastSynced).toLocaleString()
+    : t(lang, 'neverSynced');
+  const metrics = [
+    { icon: 'footsteps', label: t(lang, 'steps'), value: (today.steps || 0).toLocaleString() },
+    { icon: 'map', label: t(lang, 'distance'), value: distanceKm.toFixed(2) + ' km' },
+    { icon: 'speedometer', label: t(lang, 'speed'), value: speed ? speed.toFixed(1) + ' km/h' : '—' },
+    { icon: 'flame', label: t(lang, 'activeMinutes'), value: (today.activeMinutes || 0) + ' min' },
+    { icon: 'fitness', label: t(lang, 'caloriesBurned'), value: '~' + calories + ' kcal' },
+  ];
+  return (
+    <Glass strong style={{ padding: 18, marginTop: compact ? 16 : 0 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <GradientTile icon="pulse" colors={[EMERALD, TEAL]} size={42} />
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <Text style={styles.cardTitle}>{t(lang, 'autoTracking')}</Text>
+          <Text style={styles.mutedSmall}>{statusLabel}</Text>
+        </View>
+        <View style={styles.autoBadge}>
+          <Text style={styles.autoBadgeText}>{t(lang, 'autoBadge')}</Text>
+        </View>
+      </View>
+      <Text style={[styles.bodyText, { marginTop: 10 }]}>{body}</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
+        {metrics.map((m) => (
+          <View key={m.label} style={styles.trackMetric}>
+            <Ionicons name={m.icon} size={17} color={TEAL} />
+            <Text style={styles.trackMetricValue}>{m.value}</Text>
+            <Text style={styles.mutedSmall}>{m.label}</Text>
+          </View>
+        ))}
+      </View>
+      <Text style={[styles.mutedSmall, { marginTop: 10 }]}>
+        {liveSpeed ? t(lang, 'liveSpeedCadence') + ' · ' : speed ? t(lang, 'avgSpeed') + ' · ' : ''}
+        {tracking.syncing ? t(lang, 'syncingTracking') : lastSynced}
+        {connected ? ' · ' + t(lang, 'backgroundNote') : ''}
+      </Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
+        {!connected && tracking.state !== 'unavailable' && tracking.state !== 'update_required' ? (
+          <PillButton
+            label={tracking.state === 'denied' ? t(lang, 'retryTracking') : t(lang, 'turnOnTracking')}
+            icon="pulse"
+            onPress={ctx.requestTracking}
+            disabled={tracking.syncing || tracking.state === 'checking'}
+          />
+        ) : null}
+        {(tracking.state === 'unavailable' || tracking.state === 'update_required') ? (
+          <PillButton label={t(lang, 'getHealthConnect')} icon="download" onPress={openHealthConnectPlayStore} />
+        ) : null}
+        {connected ? (
+          <PillButton label={t(lang, 'syncNow')} icon="sync" onPress={ctx.syncTrackingNow} disabled={tracking.syncing} />
+        ) : null}
+        {tracking.state === 'denied' ? (
+          <Pressable onPress={openHealthConnectSettings} style={styles.chip}>
+            <Text style={styles.chipText}>{t(lang, 'openHcSettings')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </Glass>
+  );
+}
+
 function TodayScreen({ ctx }) {
   const { today, goals, lang } = ctx;
   const score = today.healthScore != null ? today.healthScore : healthScore(today, goals);
@@ -298,6 +387,10 @@ function TodayScreen({ ctx }) {
             </View>
           </View>
         </Glass>
+      </FadeSlide>
+
+      <FadeSlide delay={60}>
+        <AutoTrackingCard ctx={ctx} compact />
       </FadeSlide>
 
       <FadeSlide delay={80}>
@@ -377,9 +470,9 @@ function ActivityScreen({ ctx }) {
         <Glass strong style={{ padding: 18 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' }}>
             <View>
-              <Text style={styles.cardKicker}>TODAY</Text>
+              <Text style={styles.cardKicker}>TODAY · {t(lang, 'autoBadge')}</Text>
               <Text style={styles.bigNumber}>{(today.steps || 0).toLocaleString()}</Text>
-              <Text style={styles.mutedSmall}>{t(lang, 'steps')} · {stepsToKm(today.steps, ctx.profile.heightCm)} km · ~{stepsToCalories(today.steps, ctx.profile.weightKg)} kcal</Text>
+              <Text style={styles.mutedSmall}>{t(lang, 'steps')} · {Math.max(today.distanceKm || 0, stepsToKm(today.steps, ctx.profile.heightCm)).toFixed(2)} km · ~{Math.max(today.calories || 0, stepsToCalories(today.steps, ctx.profile.weightKg))} kcal{(today.avgSpeedKmh || ctx.pedometer.speedKmh) ? ' · ' + (ctx.pedometer.speedKmh || today.avgSpeedKmh).toFixed(1) + ' km/h' : ''} · {today.activeMinutes || 0} min</Text>
             </View>
             <GradientTile icon="footsteps" colors={[EMERALD, TEAL]} size={52} />
           </View>
@@ -390,6 +483,10 @@ function ActivityScreen({ ctx }) {
             </Text>
           </View>
         </Glass>
+      </FadeSlide>
+
+      <FadeSlide delay={60} style={{ marginTop: 16 }}>
+        <AutoTrackingCard ctx={ctx} />
       </FadeSlide>
 
       <FadeSlide delay={80}>
@@ -419,35 +516,20 @@ function ActivityScreen({ ctx }) {
       </FadeSlide>
 
       <FadeSlide delay={140} style={{ marginTop: 16 }}>
-        <PhotoCard photo={PHOTOS.walk} title="Morning route" subtitle={(today.distanceKm || stepsToKm(today.steps, ctx.profile.heightCm)) + ' km today · route visual, GPS tracking not enabled'} badge="WALK" height={190} />
+        <PhotoCard photo={PHOTOS.walk} title="Morning route" subtitle={Math.max(today.distanceKm || 0, stepsToKm(today.steps, ctx.profile.heightCm)).toFixed(2) + ' km today · counted automatically'} badge="WALK" height={190} />
       </FadeSlide>
 
       <FadeSlide delay={200}>
         <Glass style={{ padding: 18, marginTop: 16 }}>
-          <Text style={styles.cardTitle}>Step counting</Text>
-          <Text style={[styles.bodyText, { marginTop: 6 }]}>
-            {ctx.pedometer.status === 'active'
-              ? 'Counting live with your phone\'s motion sensor while VitalHive is open. Session steps: ' + ctx.pedometer.sessionSteps + '.'
-              : ctx.pedometer.status === 'denied'
-                ? 'Motion permission was not granted, so steps are not counted automatically. You can allow it in Android Settings → Apps → VitalHive → Permissions, or add steps manually below.'
-                : ctx.pedometer.status === 'unavailable'
-                  ? 'This device does not expose a step sensor to the app. Add steps manually below — everything else works the same.'
-                  : 'Checking your phone\'s step sensor…'}
-          </Text>
+          <Text style={styles.cardTitle}>{t(lang, 'correction')}</Text>
+          <Text style={[styles.bodyText, { marginTop: 6 }]}>{t(lang, 'correctionBody')}</Text>
           <View style={{ flexDirection: 'row', marginTop: 14, gap: 10 }}>
-            <TextInput value={manual} onChangeText={setManual} keyboardType="number-pad" placeholder="Add steps, e.g. 1500"
+            <TextInput value={manual} onChangeText={setManual} keyboardType="number-pad" placeholder={t(lang, 'correctionPlaceholder')}
               placeholderTextColor={MUTED} style={[styles.input, { flex: 1 }]} />
-            <PillButton label="Add" icon="add" onPress={() => {
+            <PillButton label={t(lang, 'applyCorrection')} icon="checkmark" onPress={() => {
               const n = parseInt(manual, 10);
-              if (n > 0) { ctx.addSteps(n); setManual(''); }
+              if (Number.isFinite(n) && n >= 0) { ctx.correctSteps(n); setManual(''); }
             }} />
-          </View>
-          <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-            {[500, 1000, 2000].map((n) => (
-              <Pressable key={n} onPress={() => ctx.addSteps(n)} style={styles.chip}>
-                <Text style={styles.chipText}>+{n.toLocaleString()}</Text>
-              </Pressable>
-            ))}
           </View>
         </Glass>
       </FadeSlide>
@@ -1788,9 +1870,11 @@ export default function App() {
   const [coachMessages, setCoachMessages] = useState([]);
   const [coachSuggestions, setCoachSuggestions] = useState(['How much water should I drink?', 'Help me sleep better', 'Is biryani okay today?', 'Motivate me']);
   const [coachTyping, setCoachTyping] = useState(false);
-  const [pedometer, setPedometer] = useState({ status: 'checking', sessionSteps: 0 });
+  const [pedometer, setPedometer] = useState({ status: 'checking', sessionSteps: 0, speedKmh: 0, cadence: 0 });
+  const [tracking, setTracking] = useState({ state: 'checking', lastSynced: null, syncing: false, backgroundGranted: false });
+  const trackingRef = useRef({ lastAttempt: 0, pedSaveSteps: 0, pedSaveAt: 0, pedTimer: null, stepEvents: [] });
   const stateRef = useRef({});
-  stateRef.current = { user, days, queue, goals, profile };
+  stateRef.current = { user, days, queue, goals, profile, tracking };
   const todayKey = dateKey(new Date());
   const today = days[todayKey] || emptyDay(todayKey);
   const streakCount = useMemo(() => calcStreak(days), [days]);
@@ -1863,24 +1947,136 @@ export default function App() {
     setTimeout(() => flushQueue(), 350);
   }, [flushQueue]);
 
-  const updateToday = useCallback((patch) => {
+  const updateToday = useCallback((patch, opts = {}) => {
     const key = dateKey(new Date());
     setDays((prev) => {
       const current = prev[key] || emptyDay(key);
       const next = { ...current, ...patch, date: key };
-      next.distanceKm = stepsToKm(next.steps || 0, stateRef.current.profile.heightCm);
-      next.calories = stepsToCalories(next.steps || 0, stateRef.current.profile.weightKg) +
-        (next.workouts || []).reduce((s, w) => s + (w.calories || 0), 0);
-      const { healthScore: _ignored, ...payload } = next;
-      setTimeout(() => queueAndSync({ key: 'activity:' + key, type: 'activity', payload }), 0);
+      const workoutKcal = (next.workouts || []).reduce((sum, w) => sum + (w.calories || 0), 0);
+      if (opts.exact) {
+        // Explicit user correction: totals may go down.
+        next.distanceKm = stepsToKm(next.steps || 0, stateRef.current.profile.heightCm);
+        next.calories = stepsToCalories(next.steps || 0, stateRef.current.profile.weightKg) + workoutKcal;
+      } else {
+        // Automatic totals never shrink (Health Connect distance/calories may
+        // exceed the stride/weight estimates).
+        next.distanceKm = Math.max(current.distanceKm || 0, patch.distanceKm || 0,
+          stepsToKm(next.steps || 0, stateRef.current.profile.heightCm));
+        next.calories = Math.max(current.calories || 0, patch.calories || 0,
+          stepsToCalories(next.steps || 0, stateRef.current.profile.weightKg) + workoutKcal);
+        next.activeMinutes = Math.max(current.activeMinutes || 0, patch.activeMinutes || 0);
+      }
+      if (opts.sync !== false) {
+        const { healthScore: _ignored, ...rest } = next;
+        const payload = opts.source
+          ? { ...rest, ...buildActivityPayload(next, opts.source) }
+          : rest;
+        setTimeout(() => queueAndSync({ key: 'activity:' + key, type: 'activity', payload }), 0);
+      }
       return { ...prev, [key]: next };
     });
   }, [queueAndSync]);
 
-  const addSteps = useCallback((n) => {
-    const current = stateRef.current.days[dateKey(new Date())] || emptyDay(dateKey(new Date()));
-    updateToday({ steps: (current.steps || 0) + n, activeMinutes: (current.activeMinutes || 0) + Math.round(n / 100) });
+  // Small correction only — automatic counting is the normal path.
+  const correctSteps = useCallback((total) => {
+    updateToday(
+      { steps: Math.max(0, Math.round(total)), activeMinutes: estimateActiveMinutes(total) },
+      { exact: true, source: 'manual' },
+    );
   }, [updateToday]);
+  const addSteps = correctSteps; // legacy name kept for any other callers
+
+  // Foreground pedometer delta: update the UI instantly, auto-save debounced
+  // (50 steps or 30 s) with tracking_source:"pedometer". When Health Connect
+  // is connected its totals merge via max() later, so this never double-counts.
+  const applyPedometerDelta = useCallback((delta, speedKmh) => {
+    const key = dateKey(new Date());
+    const current = stateRef.current.days[key] || emptyDay(key);
+    const steps = (current.steps || 0) + delta;
+    const ref = trackingRef.current;
+    const due = shouldAutoSavePedometer(ref.pedSaveSteps, steps, ref.pedSaveAt, Date.now());
+    updateToday({
+      steps,
+      activeMinutes: Math.max(current.activeMinutes || 0, estimateActiveMinutes(steps)),
+      avgSpeedKmh: Math.max(current.avgSpeedKmh || 0, speedKmh || 0),
+      maxSpeedKmh: Math.max(current.maxSpeedKmh || 0, speedKmh || 0),
+    }, { sync: due, source: 'pedometer' });
+    if (due) {
+      ref.pedSaveSteps = steps;
+      ref.pedSaveAt = Date.now();
+      if (ref.pedTimer) { clearTimeout(ref.pedTimer); ref.pedTimer = null; }
+    } else if (!ref.pedTimer) {
+      ref.pedTimer = setTimeout(() => {
+        ref.pedTimer = null;
+        const latest = stateRef.current.days[dateKey(new Date())];
+        if (latest && (latest.steps || 0) > ref.pedSaveSteps) {
+          ref.pedSaveSteps = latest.steps;
+          ref.pedSaveAt = Date.now();
+          queueAndSync({
+            key: 'activity:' + latest.date, type: 'activity',
+            payload: { ...latest, ...buildActivityPayload(latest, 'pedometer') },
+          });
+        }
+      }, 30000);
+    }
+  }, [updateToday, queueAndSync]);
+
+  // Health Connect sync (today + 7-day backfill), merged via max().
+  const runTrackingSync = useCallback(async (force) => {
+    const ref = trackingRef.current;
+    const now = Date.now();
+    if (!force && now - ref.lastAttempt < 60000) return null;
+    ref.lastAttempt = now;
+    setTracking((prev) => ({ ...prev, syncing: true }));
+    try {
+      const result = await syncHealthConnect({ existingDays: stateRef.current.days });
+      if (result.days && Object.keys(result.days).length) {
+        setDays((prev) => {
+          const next = { ...prev };
+          Object.keys(result.days).forEach((date) => {
+            next[date] = { ...(next[date] || emptyDay(date)), ...mergeTrackedDay(next[date], result.days[date]) };
+          });
+          return next;
+        });
+      }
+      // Anything the direct POST could not deliver (offline / no account yet)
+      // goes through the existing offline queue instead of being lost.
+      if (result.queuedOnly || (result.failures && result.failures.length)) {
+        const failedDates = result.queuedOnly
+          ? (result.payloads || []).map((pl) => pl.date)
+          : result.failures.map((f) => f.date);
+        (result.payloads || [])
+          .filter((pl) => failedDates.includes(pl.date))
+          .forEach((payload) => queueAndSync({ key: 'activity:' + payload.date, type: 'activity', payload }));
+      }
+      setTracking((prev) => ({
+        ...prev,
+        state: result.state === 'error' ? prev.state : result.state,
+        syncing: false,
+        lastSynced: result.lastSynced || prev.lastSynced,
+        backgroundGranted: !!(result.status && result.status.backgroundGranted),
+      }));
+      if (result.state === 'connected') registerBackgroundSync().catch(() => {});
+      return result;
+    } catch (e) {
+      setTracking((prev) => ({ ...prev, syncing: false }));
+      return null;
+    }
+  }, [queueAndSync]);
+
+  const requestTracking = useCallback(async () => {
+    setTracking((prev) => ({ ...prev, syncing: true }));
+    const status = await requestHealthConnectPermissions().catch(() => ({ state: 'denied' }));
+    setTracking((prev) => ({
+      ...prev, state: status.state, syncing: false,
+      backgroundGranted: !!status.backgroundGranted,
+    }));
+    if (status.state === 'connected') {
+      registerBackgroundSync().catch(() => {});
+      trackingRef.current.lastAttempt = 0;
+      await runTrackingSync(true);
+    }
+  }, [runTrackingSync]);
 
   const addWater = useCallback((ml) => {
     const current = stateRef.current.days[dateKey(new Date())] || emptyDay(dateKey(new Date()));
@@ -2049,11 +2245,11 @@ export default function App() {
   useEffect(() => {
     (async () => {
       const started = Date.now();
-      const [cachedUser, cachedProfile, cachedGoals, cachedDays, cachedQueue, cachedMeds, cachedFood, cachedLang, token] =
+      const [cachedUser, cachedProfile, cachedGoals, cachedDays, cachedQueue, cachedMeds, cachedFood, cachedLang, token, cachedTracking] =
         await Promise.all([
           cacheGet('user', null), cacheGet('profile', null), cacheGet('goals', null),
           cacheGet('days', {}), cacheGet('queue', []), cacheGet('medicines', []),
-          cacheGet('foodLog', null), cacheGet('lang', 'en'), loadToken(),
+          cacheGet('foodLog', null), cacheGet('lang', 'en'), loadToken(), cacheGet('tracking', null),
         ]);
       if (cachedProfile) setProfile(cachedProfile);
       if (cachedGoals) setGoals({ ...DEFAULT_GOALS, ...cachedGoals });
@@ -2062,6 +2258,9 @@ export default function App() {
       if (cachedMeds) setMedicines(cachedMeds);
       if (cachedFood && cachedFood.date === dateKey(new Date())) setFoodLog(cachedFood.items || []);
       if (cachedLang) setLangState(cachedLang);
+      if (cachedTracking && cachedTracking.lastSynced) {
+        setTracking((prev) => ({ ...prev, lastSynced: cachedTracking.lastSynced }));
+      }
       let nextPhase = 'auth';
       if (token && cachedUser && !cachedUser.local) {
         setToken(token);
@@ -2088,7 +2287,31 @@ export default function App() {
     })();
   }, []);
 
-  // Pedometer: live counting while the app is open (Android sensor limit).
+  // Automatic tracking on entering the app: check Health Connect (no prompt
+  // until the user taps the card), sync if already connected, and register
+  // the periodic background sync.
+  useEffect(() => {
+    if (phase !== 'main') return undefined;
+    let cancelled = false;
+    (async () => {
+      const status = await getHealthConnectStatus().catch(() => ({ state: 'unavailable' }));
+      if (cancelled) return;
+      setTracking((prev) => ({
+        ...prev,
+        state: prev.state === 'denied' && status.state === 'permission_needed' ? 'denied' : status.state,
+        backgroundGranted: !!status.backgroundGranted,
+      }));
+      if (status.state === 'connected') {
+        registerBackgroundSync().catch(() => {});
+        runTrackingSync(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [phase, runTrackingSync]);
+
+  // Live foreground pedometer: instant steps + cadence speed while open.
+  // Background counting comes from Health Connect (pedometer updates are not
+  // delivered while the app is backgrounded on Android).
   useEffect(() => {
     if (phase !== 'main') return undefined;
     let subscription = null;
@@ -2096,32 +2319,51 @@ export default function App() {
     (async () => {
       try {
         const available = await Pedometer.isAvailableAsync();
-        if (!available) { setPedometer({ status: 'unavailable', sessionSteps: 0 }); return; }
+        if (!available) { setPedometer({ status: 'unavailable', sessionSteps: 0, speedKmh: 0, cadence: 0 }); return; }
         const perm = await Pedometer.requestPermissionsAsync();
-        if (!perm.granted) { setPedometer({ status: 'denied', sessionSteps: 0 }); return; }
-        setPedometer({ status: 'active', sessionSteps: 0 });
+        if (!perm.granted) { setPedometer({ status: 'denied', sessionSteps: 0, speedKmh: 0, cadence: 0 }); return; }
+        setPedometer({ status: 'active', sessionSteps: 0, speedKmh: 0, cadence: 0 });
+        trackingRef.current.pedSaveSteps =
+          (stateRef.current.days[dateKey(new Date())] || {}).steps || 0;
+        trackingRef.current.pedSaveAt = Date.now();
         subscription = Pedometer.watchStepCount((result) => {
           if (lastWatch == null) { lastWatch = result.steps; return; }
           const delta = result.steps - lastWatch;
           lastWatch = result.steps;
           if (delta > 0 && delta < 1000) {
-            setPedometer((p) => ({ ...p, sessionSteps: p.sessionSteps + delta }));
-            addSteps(delta);
+            const now = Date.now();
+            const ref = trackingRef.current;
+            ref.stepEvents = ref.stepEvents.filter((e) => now - e.at < 60000);
+            ref.stepEvents.push({ at: now, steps: delta });
+            const windowSteps = ref.stepEvents.reduce((sum, e) => sum + e.steps, 0);
+            const windowMs = Math.max(10000, now - ref.stepEvents[0].at);
+            const cadence = Math.round(windowSteps / (windowMs / 60000));
+            const speedKmh = cadenceSpeedKmh(cadence, stateRef.current.profile.heightCm);
+            setPedometer((prev) => ({
+              ...prev, status: 'active',
+              sessionSteps: prev.sessionSteps + delta, cadence, speedKmh,
+            }));
+            applyPedometerDelta(delta, speedKmh);
           }
         });
       } catch (e) {
-        setPedometer({ status: 'unavailable', sessionSteps: 0 });
+        setPedometer({ status: 'unavailable', sessionSteps: 0, speedKmh: 0, cadence: 0 });
       }
     })();
     return () => { if (subscription) subscription.remove(); };
-  }, [phase]);
+  }, [phase, applyPedometerDelta]);
 
   useEffect(() => {
     const subApp = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && phase === 'main') flushQueue();
+      if (state === 'active' && phase === 'main') {
+        flushQueue();
+        if (stateRef.current.tracking && stateRef.current.tracking.state === 'connected') {
+          runTrackingSync(false);
+        }
+      }
     });
     return () => subApp.remove();
-  }, [phase, flushQueue]);
+  }, [phase, flushQueue, runTrackingSync]);
 
   useEffect(() => {
     if (phase === 'main' && coachMessages.length === 0) {
@@ -2136,11 +2378,12 @@ export default function App() {
 
   const ctx = {
     lang, setLang, user, profile, goals, days, today, queue, sync, medicines, foodLog,
-    plan, serverMissions, serverBadges, streakCount, pedometer, tab, sub,
+    plan, serverMissions, serverBadges, streakCount, pedometer, tracking, tab, sub,
     coachMessages, coachSuggestions, coachTyping,
     setPhase, setSub,
     goTab: (next) => { setTab(next); setSub(null); },
-    updateToday, addSteps, addWater, completeWorkout, logWeight, logFood,
+    updateToday, addSteps, correctSteps, addWater, completeWorkout, logWeight, logFood,
+    requestTracking, syncTrackingNow: () => runTrackingSync(true),
     addMedicine, deleteMedicine, authenticate, continueOffline, saveOnboarding,
     signOut, sendCoach, showEveningReview, flushQueue,
   };
@@ -2197,6 +2440,15 @@ const styles = StyleSheet.create({
   bellDot: { position: 'absolute', top: 10, right: 11, width: 8, height: 8, borderRadius: 4, backgroundColor: CORAL },
   avatar: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: HEAD, fontSize: 18, color: '#fff' },
+  autoBadge: {
+    backgroundColor: EMERALD, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4,
+  },
+  autoBadgeText: { fontFamily: BODY_XB, fontSize: 11, color: '#fff', letterSpacing: 0.6 },
+  trackMetric: {
+    backgroundColor: 'rgba(255,255,255,0.65)', borderRadius: 16, borderWidth: 1,
+    borderColor: GLASS_BORDER, paddingVertical: 10, paddingHorizontal: 12, minWidth: '30%', flexGrow: 1,
+  },
+  trackMetricValue: { fontFamily: HEAD2, fontSize: 16, color: INK, marginTop: 4 },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 18, padding: 12, marginBottom: 14, borderWidth: 1 },
   bannerAmber: { backgroundColor: 'rgba(245,158,11,0.16)', borderColor: 'rgba(245,158,11,0.45)' },
   bannerSky: { backgroundColor: 'rgba(56,189,248,0.16)', borderColor: 'rgba(56,189,248,0.45)' },
