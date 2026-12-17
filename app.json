@@ -1,0 +1,75 @@
+{
+  "expo": {
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0b6b5c",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "package": "site.syntaxhive.vitalhive",
+      "permissions": [
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.CAMERA"
+      ]
+    },
+    "extra": {
+      "apiUrl": "https://vitalhive-web.vercel.app"
+    },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "site.syntaxhive.vitalhive",
+      "infoPlist": {
+        "NSMotionUsageDescription": "VitalHive counts your steps to show your daily activity.",
+        "NSPhotoLibraryUsageDescription": "VitalHive lets you pick a food photo for an AI calorie estimate.",
+        "NSCameraUsageDescription": "VitalHive uses the camera to scan your food for a calorie estimate."
+      },
+      "supportsTablet": true
+    },
+    "name": "VitalHive",
+    "orientation": "portrait",
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "VitalHive lets you pick a food photo for an AI calorie estimate.",
+          "cameraPermission": "VitalHive uses the camera to scan your food for a calorie estimate."
+        }
+      ],
+      "expo-font",
+      "expo-secure-store",
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "VitalHive counts your steps to show your daily activity."
+        }
+      ],
+      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#0b6b5c"
+        }
+      ]
+    ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "scheme": "vitalhive",
+    "slug": "vitalhive-mobile",
+    "updates": {
+      "checkAutomatically": "ON_LOAD",
+      "enabled": true,
+      "fallbackToCacheTimeout": 0
+    },
+    "userInterfaceStyle": "light",
+    "version": "1.0.0",
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}
