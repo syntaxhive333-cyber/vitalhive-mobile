@@ -7,8 +7,8 @@ floating tab bar with a raised centre AI Coach button.
 ## Screens
 
 Welcome & Goals (onboarding) · Today (animated Health Score ring + AI Morning Plan + missions) ·
-Activity (7-day chart, live step counting) · AI Coach chat · Food & Water (desi food estimates,
-animated water) · Sleep & Mind (sleep log, mood, breathing) · Workouts with guided player ·
+Activity (7-day chart, live step counting) · AI Coach chat · Food & Water (AI Food Scan +
+Meal Journal, desi food estimates, animated water) · Sleep & Mind (sleep log, mood, breathing) · Workouts with guided player ·
 Progress/Profile (weight graph, badges, medicine reminders, English/Urdu).
 
 ## Run
@@ -48,10 +48,22 @@ as `eas-build-pre-install`, so the repo only needs text files.
 
 - Step counting uses the phone motion sensor while the app is open (Android pedometer
   updates are not delivered in the background); manual entry is always available.
-- Food photo scan runs server-side (Google Gemini via `POST /api/food-scan`; no AI key in
-  the app). Results are estimates — confirm/edit grams before logging. If the scan is
-  unavailable (offline/quota/no key), the app falls back to the local desi food database.
-  AI features send health context (not name/email) to Google Gemini; free-tier prompts may
-  be used to improve Google's products. Coach replies label their source (Gemini vs rules).
+- AI Food Scan + Meal Journal: capture/upload a plate photo, optionally describe it, and
+  `POST /api/food-scan` (server-side Google Gemini, `save: true`; no AI key in the app)
+  returns the meal name/description, items, kcal + macro totals, meal health score,
+  digestion estimate, burn equivalents, % of daily goal, positives/watch-outs, a healthier
+  swap and a next-meal idea. Portion can be adjusted 0.5×/1×/1.5×/2× (display rescales
+  instantly; the saved meal is PATCHed). Saved meals appear in the Meal Journal
+  (`GET /api/meals`, today count/kcal, photo grid); tapping one loads
+  `GET /api/meals/[id]` with full photo + analysis, description edit (PATCH) and delete
+  (DELETE, with confirmation). All new UI is English/Urdu. Results are estimates, labelled
+  as such; offline/server errors are shown honestly with retry — nothing is faked as saved.
+  The picker compresses at quality 0.6; `expo-image-picker` (SDK 58) has no resize option
+  and no image-manipulator dependency is bundled (OTA-safe), so no client thumbnail is sent
+  (`thumbBase64` is optional in the contract; the server derives its own). Older scan
+  responses (items/totalKcal only, or the legacy single-dish shape) are parsed defensively.
+  Manual logging from the local desi food database still works offline. AI features send
+  health context (not name/email) to Google Gemini; free-tier prompts may be used to
+  improve Google's products. Coach replies label their source (Gemini vs rules).
 - Medicine reminders are an in-app list; phone notifications are not enabled in this build.
 - General wellness guidance only — not medical advice or diagnosis.

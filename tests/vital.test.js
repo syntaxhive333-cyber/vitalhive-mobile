@@ -126,4 +126,100 @@ ok('i18n English/Urdu with fallback', () => {
   assert.strictEqual(pure.t('xx', 'water'), 'Water');
 });
 
+ok('normalizeFoodScan full contract', () => {
+  const res = pure.normalizeFoodScan({
+    ok: true, mealName: 'Chicken Biryani', aiDescription: 'Spiced rice with chicken',
+    userDescription: 'less oil', estimate: true, source: 'gemini', savedMealId: 42,
+    items: [{ name: 'Biryani', portionGrams: 300, kcal: 492, protein: 25.5, carbs: 66, fat: 13.8, fiber: 3, sugar: 2, sodiumMg: 800, confidence: 0.9 }],
+    totals: { kcal: 520, protein: 27, carbs: 68, fat: 14, fiber: 3.5, sugar: 4, sodiumMg: 850, waterMl: 120 },
+    healthScore: 62, healthVerdict: 'Tasty, watch portions',
+    digestion: { estimatedTime: '3-4 hours', heaviness: 'Heavy', notes: 'Rich meal', tips: ['Walk 10 minutes'] },
+    burnEquivalents: { walkingMinutes: 130, runningMinutes: 52, cyclingMinutes: 74 },
+    dailyContext: { percentOfDailyGoal: 24, dailyGoalKcal: 2200 },
+    positives: ['Good protein'], watchOuts: ['High sodium'],
+    healthierSwap: 'Brown rice + extra salad', nextMealSuggestion: 'Light daal soup', totalKcal: 520,
+  });
+  assert.strictEqual(res.mealName, 'Chicken Biryani');
+  assert.strictEqual(res.totals.kcal, 520);
+  assert.strictEqual(res.items[0].confidence, 90);
+  assert.strictEqual(res.savedMealId, 42);
+  assert.strictEqual(res.digestion.tips.length, 1);
+  assert.strictEqual(res.dailyContext.percentOfDailyGoal, 24);
+});
+ok('normalizeFoodScan legacy scan shape', () => {
+  const res = pure.normalizeFoodScan({ scan: { name: 'Daal', calories: 232, protein: 14.4, carbs: 32, fat: 4.8, portion: '200g' } });
+  assert.strictEqual(res.mealName, 'Daal');
+  assert.strictEqual(res.totals.kcal, 232);
+  assert.strictEqual(res.totals.protein, 14.4);
+  assert.strictEqual(res.healthScore, null);
+  assert.ok(res.burnEquivalents.walkingMinutes > 0); // fallback estimate
+  assert.strictEqual(res.dailyContext.dailyGoalKcal, 2200);
+});
+ok('normalizeFoodScan items/totalKcal only derives totals', () => {
+  const res = pure.normalizeFoodScan({
+    items: [
+      { name: 'Roti', kcal: 106, protein: 3.6, carbs: 19.2, fat: 1.4 },
+      { name: 'Daal', kcal: 232, protein: 14.4, carbs: 32, fat: 4.8 },
+    ],
+    totalKcal: 338,
+  });
+  assert.strictEqual(res.totals.kcal, 338);
+  assert.strictEqual(res.totals.protein, 18);
+  assert.ok(res.mealName.includes('Roti'));
+  assert.strictEqual(pure.normalizeFoodScan(null), null);
+  assert.strictEqual(pure.normalizeFoodScan({ ok: true }), null);
+});
+ok('scaleTotals portion rescale without compounding', () => {
+  const base = { kcal: 520, protein: 27, carbs: 68, fat: 14, fiber: 3.5, sugar: 4, sodiumMg: 851, waterMl: 120 };
+  assert.strictEqual(pure.scaleTotals(base, 0.5).kcal, 260);
+  assert.strictEqual(pure.scaleTotals(base, 1.5).kcal, 780);
+  assert.strictEqual(pure.scaleTotals(base, 2).protein, 54);
+  assert.strictEqual(pure.scaleTotals(base, 2).sodiumMg, 1702);
+  assert.strictEqual(pure.scaleTotals(base, 3).kcal, 520); // invalid multiplier -> 1x
+  assert.strictEqual(pure.scaleBurn({ walkingMinutes: 130 }, 0.5).walkingMinutes, 65);
+});
+ok('macro formatting, bar fraction, health band', () => {
+  assert.strictEqual(pure.formatMacro(27.04, 'g'), '27 g');
+  assert.strictEqual(pure.formatMacro(3.5, 'g'), '3.5 g');
+  assert.strictEqual(pure.formatMacro(850.6, 'mg'), '851 mg');
+  assert.strictEqual(pure.macroBarFraction('protein', 50), 0.5);
+  assert.strictEqual(pure.macroBarFraction('sodiumMg', 9999), 1);
+  assert.strictEqual(pure.macroBarFraction('nope', 10), 0);
+  assert.strictEqual(pure.healthBand(80), 'great');
+  assert.strictEqual(pure.healthBand(20), 'heavy');
+  assert.strictEqual(pure.healthBand(null), 'unknown');
+});
+ok('normalizeMealsList + meal detail wrapper and flat', () => {
+  const list = pure.normalizeMealsList({
+    ok: true, total: 2, todayCount: 1, todayKcal: 520,
+    meals: [
+      { id: 7, thumbDataUrl: 'data:image/jpeg;base64,x', mealName: 'Biryani', description: '', kcal: 520, healthScore: 62, createdAt: '2026-12-17T10:00:00Z' },
+      { mealName: 'No id dropped', kcal: 10 },
+    ],
+  });
+  assert.strictEqual(list.meals.length, 1);
+  assert.strictEqual(list.todayKcal, 520);
+  const wrapped = pure.normalizeMealDetail({
+    ok: true,
+    meal: { id: 7, imageDataUrl: 'data:image/jpeg;base64,y', description: 'less oil', totalKcal: 520, healthScore: 62, createdAt: '2026-12-17T10:00:00Z', ai: { mealName: 'Biryani', totals: { kcal: 520, protein: 27 }, healthScore: 62 } },
+  });
+  assert.strictEqual(wrapped.id, 7);
+  assert.strictEqual(wrapped.ai.mealName, 'Biryani');
+  assert.strictEqual(wrapped.description, 'less oil');
+  const flat = pure.normalizeMealDetail({ id: 8, imageDataUrl: null, description: '', totalKcal: 300, healthScore: 70, createdAt: null });
+  assert.strictEqual(flat.totalKcal, 300);
+  assert.strictEqual(flat.healthScore, 70);
+});
+ok('food scan strings exist in English and Urdu, fmt fills vars', () => {
+  const keys = ['aiFoodScan', 'capturePhoto', 'uploadPhoto', 'describeOptional', 'scanMeal', 'scanning',
+    'mealJournal', 'journalToday', 'digestion', 'burnItOff', 'healthierSwap', 'nextMeal',
+    'deleteMealTitle', 'estimateDisclaimer', 'savedToJournal', 'portionHalf'];
+  keys.forEach((k) => {
+    assert.ok(pure.STRINGS.en[k], 'en ' + k);
+    assert.ok(pure.STRINGS.ur[k], 'ur ' + k);
+    assert.notStrictEqual(pure.STRINGS.ur[k], pure.STRINGS.en[k], 'ur differs ' + k);
+  });
+  assert.strictEqual(pure.fmt('Today: {count} meals · ~{kcal} kcal', { count: 2, kcal: 900 }), 'Today: 2 meals · ~900 kcal');
+});
+
 console.log('\n' + passed + ' tests passed');

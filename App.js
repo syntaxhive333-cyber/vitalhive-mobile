@@ -28,7 +28,9 @@ const {
   dateKey, addDays, lastNDays, DEFAULT_GOALS, healthScore, scoreLabel, streak: calcStreak,
   missions: calcMissions, badges: calcBadges, FOODS, estimateFood, searchFoods, bmi,
   waterGoalMl, stepsToKm, stepsToCalories, enqueue, dequeue, mergeDay, morningPlan,
-  eveningReview, coachFallback, t,
+  eveningReview, coachFallback, t, PORTION_MULTIPLIERS, MACRO_DAILY_REF,
+  normalizeFoodScan, scaleTotals, scaleBurn, formatMacro, healthBand,
+  normalizeMealsList, normalizeMealDetail, fmt,
 } = pure;
 
 // Approved design tokens
@@ -499,21 +501,244 @@ function WaterCard({ ctx }) {
   );
 }
 
+function MacroBar({ label, value, unit, refKey, colors }) {
+  return (
+    <View style={{ marginTop: 10 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+        <Text style={[styles.mutedSmall, { fontFamily: BODY_B, color: INK }]}>{label}</Text>
+        <Text style={[styles.mutedSmall, { fontFamily: BODY_XB, color: TEAL }]}>{formatMacro(value, unit)}</Text>
+      </View>
+      <ProgressBar value={value} target={MACRO_DAILY_REF[refKey]} colors={colors} height={8} />
+    </View>
+  );
+}
+
+function InfoRow({ icon, color, title, body }) {
+  if (!body) return null;
+  return (
+    <View style={{ flexDirection: 'row', marginTop: 12 }}>
+      <GradientTile icon={icon} colors={[color, TEAL]} size={38} />
+      <View style={{ flex: 1, marginLeft: 11 }}>
+        <Text style={[styles.bodyText, { color: INK, fontFamily: BODY_XB, fontSize: 14 }]}>{title}</Text>
+        <Text style={[styles.mutedSmall, { marginTop: 2, fontSize: 13, lineHeight: 18 }]}>{body}</Text>
+      </View>
+    </View>
+  );
+}
+
+// Full AI analysis card, reused for a fresh scan and a journal meal detail.
+// Displayed numbers always derive from the base (1x) totals via scaleTotals,
+// so switching portion never compounds rounding.
+function ScanResultView({ ctx, result, photoUri, multiplier, onPortion, portionBusy, saved }) {
+  const { lang } = ctx;
+  const totals = scaleTotals(result.totals, multiplier);
+  const burn = scaleBurn(result.burnEquivalents, multiplier);
+  const percent = Math.round((result.dailyContext?.percentOfDailyGoal || 0) * multiplier);
+  const band = healthBand(result.healthScore);
+  const bandColor = band === 'great' ? EMERALD : band === 'good' ? TEAL : band === 'okay' ? AMBER : CORAL;
+  const portionLabels = { 0.5: t(lang, 'portionHalf'), 1: t(lang, 'portionRegular'), 1.5: t(lang, 'portionLarge'), 2: t(lang, 'portionDouble') };
+  const macros = [
+    ['protein', t(lang, 'protein'), totals.protein, 'g', [EMERALD, LIME]],
+    ['carbs', t(lang, 'carbs'), totals.carbs, 'g', [AMBER, ORANGE]],
+    ['fat', t(lang, 'fat'), totals.fat, 'g', [CORAL, ORANGE]],
+    ['fiber', t(lang, 'fiber'), totals.fiber, 'g', [TEAL, EMERALD]],
+    ['sugar', t(lang, 'sugar'), totals.sugar, 'g', [VIOLET, '#6d5df0']],
+    ['sodiumMg', t(lang, 'sodium'), totals.sodiumMg, 'mg', [SKY, '#0284c7']],
+  ];
+  return (
+    <Glass strong style={{ padding: 18, marginTop: 14 }}>
+      {photoUri ? (
+        <Image source={{ uri: photoUri }} style={{ height: 190, borderRadius: 20, marginBottom: 14 }} resizeMode="cover" />
+      ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text style={[styles.cardTitle, { fontSize: 20, lineHeight: 25 }]}>{result.mealName}</Text>
+          {result.aiDescription ? (
+            <Text style={[styles.mutedSmall, { marginTop: 4, fontSize: 13, lineHeight: 18 }]}>{result.aiDescription}</Text>
+          ) : null}
+          {result.userDescription ? (
+            <Text style={[styles.mutedSmall, { marginTop: 4, fontStyle: 'italic' }]}>“{result.userDescription}”</Text>
+          ) : null}
+        </View>
+        {result.healthScore != null ? (
+          <View style={[styles.scoreBadge, { backgroundColor: bandColor }]}>
+            <Text style={{ fontFamily: HEAD, fontSize: 22, color: '#fff', lineHeight: 24 }}>{result.healthScore}</Text>
+            <Text style={{ fontFamily: BODY_XB, fontSize: 8.5, color: 'rgba(255,255,255,0.9)', letterSpacing: 0.6 }}>
+              {t(lang, 'mealHealthScore').toUpperCase()}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      {result.healthVerdict ? (
+        <Text style={[styles.bodyText, { color: TEAL, fontFamily: BODY_B, marginTop: 8 }]}>{result.healthVerdict}</Text>
+      ) : null}
+
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: 12 }}>
+        <Text style={[styles.bigNumber, { fontSize: 46, lineHeight: 48 }]}>~{totals.kcal.toLocaleString()}</Text>
+        <Text style={[styles.bodyText, { color: INK, fontFamily: BODY_XB, marginLeft: 6, marginBottom: 7 }]}>kcal</Text>
+        {totals.waterMl > 0 ? (
+          <Text style={[styles.mutedSmall, { marginLeft: 10, marginBottom: 7 }]}>· {formatMacro(totals.waterMl, 'ml')} {t(lang, 'water').toLowerCase()}</Text>
+        ) : null}
+      </View>
+      <Text style={styles.mutedSmall}>
+        {fmt(t(lang, 'ofDailyGoal'), { percent, goal: (result.dailyContext?.dailyGoalKcal || 2200).toLocaleString() })}
+      </Text>
+      <View style={{ marginTop: 8 }}>
+        <ProgressBar value={percent} target={100} colors={[EMERALD, LIME]} height={9} />
+      </View>
+
+      {macros.map(([key, label, value, unit, colors]) => (
+        <MacroBar key={key} label={label} value={value} unit={unit} refKey={key} colors={colors} />
+      ))}
+
+      {result.items && result.items.length ? (
+        <View style={{ marginTop: 16 }}>
+          <Text style={styles.cardKicker}>{t(lang, 'detectedItems').toUpperCase()}</Text>
+          {result.items.map((item, i) => (
+            <View key={i} style={styles.listRow}>
+              <Ionicons name="restaurant" size={16} color={EMERALD} />
+              <Text style={[styles.bodyText, { flex: 1, marginLeft: 8, color: INK, fontSize: 13.5 }]}>
+                {item.name}
+                {item.portionGrams ? ' · ~' + Math.round(item.portionGrams * multiplier) + 'g' : ''}
+                {item.confidence != null ? ' · ' + fmt(t(lang, 'sure'), { percent: item.confidence }) : ''}
+              </Text>
+              <Text style={[styles.mutedSmall, { fontFamily: BODY_XB, color: TEAL }]}>~{Math.round(item.kcal * multiplier)} kcal</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <Text style={[styles.cardKicker, { marginTop: 18 }]}>{t(lang, 'portion').toUpperCase()}</Text>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 9 }}>
+        {PORTION_MULTIPLIERS.map((m) => (
+          <Pressable key={m} disabled={portionBusy || !onPortion} onPress={() => onPortion && onPortion(m)}
+            style={[styles.chip, { flex: 1, alignItems: 'center', paddingHorizontal: 4 }, multiplier === m && styles.chipActive]}>
+            <Text style={[styles.chipText, { fontSize: 13 }, multiplier === m && { color: '#fff' }]}>{m}×</Text>
+            <Text style={[styles.foodChipSub, multiplier === m && { color: 'rgba(255,255,255,0.85)' }]}>{portionLabels[m]}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {portionBusy ? <ActivityIndicator color={TEAL} style={{ marginTop: 10 }} /> : null}
+
+      {result.digestion ? (
+        <View style={[styles.innerCard, { marginTop: 16 }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Ionicons name="time-outline" size={19} color={TEAL} />
+            <Text style={[styles.cardTitle, { fontSize: 15.5 }]}>{t(lang, 'digestion')}</Text>
+          </View>
+          {result.digestion.estimatedTime ? (
+            <Text style={[styles.bodyText, { marginTop: 7, color: INK }]}>
+              {t(lang, 'digestionTime')}: <Text style={{ fontFamily: BODY_XB }}>{result.digestion.estimatedTime}</Text>
+              {result.digestion.heaviness ? ' · ' + t(lang, 'heaviness') + ': ' + result.digestion.heaviness : ''}
+            </Text>
+          ) : result.digestion.heaviness ? (
+            <Text style={[styles.bodyText, { marginTop: 7, color: INK }]}>{t(lang, 'heaviness')}: {result.digestion.heaviness}</Text>
+          ) : null}
+          {result.digestion.notes ? <Text style={[styles.mutedSmall, { marginTop: 5, fontSize: 13, lineHeight: 18 }]}>{result.digestion.notes}</Text> : null}
+          {(result.digestion.tips || []).map((tip, i) => (
+            <View key={i} style={[styles.listRow, { marginTop: 8 }]}>
+              <Ionicons name="leaf-outline" size={15} color={EMERALD} />
+              <Text style={[styles.mutedSmall, { flex: 1, marginLeft: 7, fontSize: 13, lineHeight: 18 }]}>{tip}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <View style={[styles.innerCard, { marginTop: 12 }]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Ionicons name="flame-outline" size={19} color={ORANGE} />
+          <Text style={[styles.cardTitle, { fontSize: 15.5 }]}>{t(lang, 'burnItOff')}</Text>
+        </View>
+        <View style={{ flexDirection: 'row', marginTop: 12 }}>
+          {[
+            ['walk', t(lang, 'walking'), burn.walkingMinutes],
+            ['fitness', t(lang, 'running'), burn.runningMinutes],
+            ['bicycle', t(lang, 'cycling'), burn.cyclingMinutes],
+          ].map(([icon, label, mins]) => (
+            <View key={label} style={{ flex: 1, alignItems: 'center' }}>
+              <GradientTile icon={icon} colors={[AMBER, ORANGE]} size={42} />
+              <Text style={{ fontFamily: HEAD2, fontSize: 17, color: INK, marginTop: 7 }}>{mins} {t(lang, 'minutesShort')}</Text>
+              <Text style={styles.mutedSmall}>{label}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {result.positives && result.positives.length ? (
+        <View style={{ marginTop: 14 }}>
+          <Text style={[styles.cardKicker, { color: EMERALD }]}>{t(lang, 'positives').toUpperCase()}</Text>
+          {result.positives.map((p, i) => (
+            <View key={i} style={[styles.listRow, { marginTop: 8 }]}>
+              <Ionicons name="checkmark-circle" size={16} color={EMERALD} />
+              <Text style={[styles.mutedSmall, { flex: 1, marginLeft: 7, fontSize: 13, lineHeight: 18 }]}>{p}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {result.watchOuts && result.watchOuts.length ? (
+        <View style={{ marginTop: 14 }}>
+          <Text style={[styles.cardKicker, { color: ORANGE }]}>{t(lang, 'watchOuts').toUpperCase()}</Text>
+          {result.watchOuts.map((p, i) => (
+            <View key={i} style={[styles.listRow, { marginTop: 8 }]}>
+              <Ionicons name="alert-circle-outline" size={16} color={ORANGE} />
+              <Text style={[styles.mutedSmall, { flex: 1, marginLeft: 7, fontSize: 13, lineHeight: 18 }]}>{p}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <InfoRow icon="swap-horizontal-outline" color={EMERALD} title={t(lang, 'healthierSwap')} body={result.healthierSwap} />
+      <InfoRow icon="restaurant-outline" color={VIOLET} title={t(lang, 'nextMeal')} body={result.nextMealSuggestion} />
+
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 16 }}>
+        <Ionicons name={saved ? 'checkmark-circle' : 'cloud-offline-outline'} size={16} color={saved ? EMERALD : MUTED} />
+        <Text style={[styles.mutedSmall, { fontFamily: BODY_B, color: saved ? TEAL : MUTED }]}>
+          {saved ? t(lang, 'savedToJournal') : t(lang, 'notSavedYet')}
+        </Text>
+      </View>
+      <Text style={[styles.mutedSmall, { marginTop: 7 }]}>{t(lang, 'estimateDisclaimer')}</Text>
+    </Glass>
+  );
+}
+
+function mealDateLabel(createdAt) {
+  if (!createdAt) return '';
+  const d = new Date(createdAt);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' · ' +
+    d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
 function FoodScreen({ ctx }) {
   const { lang } = ctx;
+  const signedIn = !!(ctx.user && !ctx.user.local);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState(FOODS);
   const [selected, setSelected] = useState(FOODS[0]);
   const [grams, setGrams] = useState(FOODS[0].servingGrams);
-  const [photoUri, setPhotoUri] = useState(null);
-  const [scanState, setScanState] = useState('idle'); // idle|scanning|done|unavailable
+  // AI scan state
+  const [asset, setAsset] = useState(null); // {uri, base64, mimeType}
+  const [description, setDescription] = useState('');
+  const [scanState, setScanState] = useState('idle'); // idle|ready|scanning|done|error
+  const [scanError, setScanError] = useState('');
   const [scanResult, setScanResult] = useState(null);
-  const [scanGrams, setScanGrams] = useState(300);
-  const scan = useRef(new Animated.Value(0)).current;
+  const [multiplier, setMultiplier] = useState(1);
+  const [portionBusy, setPortionBusy] = useState(false);
+  // Meal journal state
+  const [journal, setJournal] = useState({ total: 0, todayCount: 0, todayKcal: 0, meals: [] });
+  const [journalState, setJournalState] = useState(signedIn ? 'loading' : 'signedOut'); // loading|ready|error|signedOut
+  const [journalBusy, setJournalBusy] = useState(false);
+  const [detail, setDetail] = useState(null); // normalizeMealDetail output
+  const [detailState, setDetailState] = useState('idle'); // idle|loading|ready|error
+  const [detailMultiplier, setDetailMultiplier] = useState(1);
+  const [detailPortionBusy, setDetailPortionBusy] = useState(false);
+  const [editDesc, setEditDesc] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const scanAnim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const loop = Animated.loop(Animated.sequence([
-      Animated.timing(scan, { toValue: 1, duration: 2200, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-      Animated.timing(scan, { toValue: 0, duration: 2200, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      Animated.timing(scanAnim, { toValue: 1, duration: 2200, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      Animated.timing(scanAnim, { toValue: 0, duration: 2200, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
     ]));
     loop.start();
     return () => loop.stop();
@@ -522,102 +747,342 @@ function FoodScreen({ ctx }) {
     let alive = true;
     const local = searchFoods(query);
     setResults(local);
-    if (query.trim().length >= 2 && ctx.user && !ctx.user.local) {
+    if (query.trim().length >= 2 && signedIn) {
       api.foods(query).then((res) => {
         if (alive && res.foods && res.foods.length) setResults(res.foods);
       }).catch(() => { /* local catalogue stays */ });
     }
     return () => { alive = false; };
   }, [query]);
-  const est = estimateFood(selected, grams);
-  const runScan = async (asset) => {
-    setPhotoUri(asset.uri);
-    if (!asset.base64) { setScanState('unavailable'); return; }
-    if (!ctx.user || ctx.user.local) {
-      setScanState('unavailable');
-      Alert.alert('Sign in for AI scan', 'AI food scanning needs your VitalHive account so the server can run it securely. You can still pick the dish below — estimates work offline.');
-      return;
-    }
-    setScanState('scanning');
-    setScanResult(null);
+
+  const loadJournal = useCallback(async (offset = 0) => {
+    if (!signedIn) { setJournalState('signedOut'); return; }
+    if (offset === 0) setJournalState((s) => (s === 'ready' ? s : 'loading'));
+    setJournalBusy(true);
     try {
-      const res = await api.foodScan(asset.base64, asset.mimeType || 'image/jpeg');
-      const scan = res.scan || res;
-      if (!scan || !scan.name) throw new Error('empty scan');
-      setScanResult(scan);
-      const portionGrams = parseInt(String(scan.portion || '').replace(/[^0-9]/g, ''), 10);
-      setScanGrams(portionGrams > 0 ? portionGrams : 300);
-      setScanState('done');
+      const res = await api.meals({ limit: 20, offset });
+      const page = normalizeMealsList(res);
+      setJournal((prev) => offset === 0 ? page : { ...page, meals: prev.meals.concat(page.meals) });
+      setJournalState('ready');
     } catch (e) {
-      setScanState('unavailable');
+      // Honest error; never show a fake/empty journal as if it loaded.
+      if (offset === 0) setJournalState('error');
+      else Alert.alert(t(lang, 'mealJournal'), t(lang, 'journalFailed'));
+    } finally {
+      setJournalBusy(false);
     }
-  };
+  }, [signedIn, lang]);
+
+  // FoodScreen remounts on every tab switch, so mount == screen focus.
+  useEffect(() => { loadJournal(0); }, [loadJournal]);
+
+  const est = estimateFood(selected, grams);
+
   const pickPhoto = async (fromCamera) => {
     const perm = fromCamera
       ? await ImagePicker.requestCameraPermissionsAsync()
       : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) { Alert.alert('Photo permission', 'Allow photo access to scan a food photo. You can still log food manually below.'); return; }
-    const options = { mediaTypes: ['images'], quality: 0.45, base64: true };
+    if (!perm.granted) {
+      Alert.alert(t(lang, 'photoPermission'), t(lang, 'photoPermissionBody'));
+      return;
+    }
+    // expo-image-picker (SDK 58) has quality compression but no resize option,
+    // and no image-manipulator dep is bundled (OTA-safe), so quality 0.6 is
+    // the client-side compression; the optional thumb is omitted and the
+    // server derives its own thumbnail from the saved image.
+    const options = { mediaTypes: ['images'], quality: 0.6, base64: true };
     const res = fromCamera
       ? await ImagePicker.launchCameraAsync(options)
       : await ImagePicker.launchImageLibraryAsync(options);
-    if (!res.canceled && res.assets && res.assets[0]) runScan(res.assets[0]);
+    if (!res.canceled && res.assets && res.assets[0]) {
+      const a = res.assets[0];
+      setAsset({ uri: a.uri, base64: a.base64 || null, mimeType: a.mimeType || 'image/jpeg' });
+      setScanResult(null);
+      setScanError('');
+      setMultiplier(1);
+      setScanState(a.base64 ? 'ready' : 'error');
+      if (!a.base64) setScanError(t(lang, 'scanFailed'));
+    }
   };
-  const scanKcal = scanResult
-    ? Math.round((scanResult.calories || 0) * (scanGrams / (parseInt(String(scanResult.portion || '').replace(/[^0-9]/g, ''), 10) || scanGrams || 1)))
-    : 0;
+
+  const runScan = async () => {
+    if (!asset || !asset.base64) return;
+    if (!signedIn) {
+      Alert.alert(t(lang, 'scanSignIn'), t(lang, 'scanSignInBody'));
+      return;
+    }
+    setScanState('scanning');
+    setScanError('');
+    setScanResult(null);
+    try {
+      const res = await api.foodScan({
+        imageBase64: asset.base64,
+        mimeType: asset.mimeType,
+        description: description.trim() || undefined,
+        save: true,
+      });
+      const normalized = normalizeFoodScan(res);
+      if (!normalized) throw new Error(t(lang, 'scanFailed'));
+      setScanResult(normalized);
+      setMultiplier(normalized.portionMultiplier || 1);
+      setScanState('done');
+      loadJournal(0); // saved meal (photo + analysis) joins the journal
+    } catch (e) {
+      setScanState('error');
+      setScanError(t(lang, 'scanFailed') + (e && e.message ? '\n' + e.message : ''));
+    }
+  };
+
+  const changePortion = async (next, mealId, current, setCurrent, setBusy) => {
+    if (next === current) return;
+    if (!mealId) { setCurrent(next); return; } // display-only until saved
+    setBusy(true);
+    const previous = current;
+    setCurrent(next);
+    try {
+      await api.updateMeal(mealId, { portionMultiplier: next });
+      loadJournal(0);
+    } catch (e) {
+      setCurrent(previous);
+      Alert.alert(t(lang, 'portion'), t(lang, 'portionSaveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openDetail = async (meal) => {
+    setDetailState('loading');
+    setDetail(null);
+    try {
+      const res = await api.meal(meal.id);
+      const normalized = normalizeMealDetail(res);
+      if (!normalized) throw new Error('empty meal');
+      setDetail(normalized);
+      setDetailMultiplier(normalized.ai ? normalized.ai.portionMultiplier || 1 : 1);
+      setEditDesc(normalized.description || '');
+      setDetailState('ready');
+    } catch (e) {
+      setDetailState('error');
+    }
+  };
+
+  const saveDescription = async () => {
+    if (!detail || detail.id == null) return;
+    setEditBusy(true);
+    try {
+      await api.updateMeal(detail.id, { description: editDesc.trim() });
+      setDetail((d) => (d ? { ...d, description: editDesc.trim() } : d));
+      Alert.alert(t(lang, 'mealJournal'), t(lang, 'descriptionSaved'));
+      loadJournal(0);
+    } catch (e) {
+      Alert.alert(t(lang, 'editDescription'), t(lang, 'descriptionSaveFailed'));
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const confirmDelete = () => {
+    if (!detail || detail.id == null) return;
+    Alert.alert(t(lang, 'deleteMealTitle'), t(lang, 'deleteMealBody'), [
+      { text: t(lang, 'cancel'), style: 'cancel' },
+      {
+        text: t(lang, 'delete'), style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.deleteMeal(detail.id);
+            if (scanResult && String(scanResult.savedMealId) === String(detail.id)) {
+              setScanResult(null);
+              setScanState(asset ? 'ready' : 'idle');
+            }
+            setDetail(null);
+            setDetailState('idle');
+            Alert.alert(t(lang, 'mealJournal'), t(lang, 'mealDeleted'));
+            loadJournal(0);
+          } catch (e) {
+            Alert.alert(t(lang, 'deleteMeal'), t(lang, 'deleteFailed'));
+          }
+        },
+      },
+    ]);
+  };
+
+  const shownTotals = scanResult ? scaleTotals(scanResult.totals, multiplier) : null;
   return (
-    <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-      <Header ctx={ctx} title={t(lang, 'food') + ' & ' + t(lang, 'water')} subtitle="Desi favourites, honest estimates" />
+    <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <Header ctx={ctx} title={t(lang, 'food') + ' & ' + t(lang, 'water')} subtitle={t(lang, 'foodScanSubtitle')} />
       <SyncBanner ctx={ctx} />
       <FadeSlide><WaterCard ctx={ctx} /></FadeSlide>
 
       <FadeSlide delay={80} style={{ marginTop: 16 }}>
-        <View style={{ borderRadius: 26, overflow: 'hidden', height: 210 }}>
-          <Image source={{ uri: photoUri || PHOTOS.biryani }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        <Text style={[styles.cardTitle, { fontSize: 19, marginBottom: 10 }]}>{t(lang, 'aiFoodScan')}</Text>
+        <View style={{ borderRadius: 26, overflow: 'hidden', height: 220 }}>
+          <Image source={{ uri: asset ? asset.uri : PHOTOS.biryani }} style={StyleSheet.absoluteFill} resizeMode="cover" />
           <LinearGradient colors={['transparent', 'rgba(6,32,27,0.85)']} style={StyleSheet.absoluteFill} />
-          <Animated.View style={[styles.scanline, { transform: [{ translateY: scan.interpolate({ inputRange: [0, 1], outputRange: [18, 150] }) }] }]} />
-          <View style={styles.photoBadge}><Text style={styles.photoBadgeText}>{scanState === 'scanning' ? 'AI SCANNING…' : scanState === 'done' ? 'AI ESTIMATE' : photoUri ? 'YOUR PHOTO' : 'AI SCAN'}</Text></View>
+          {scanState === 'scanning' ? (
+            <Animated.View style={[styles.scanline, { transform: [{ translateY: scanAnim.interpolate({ inputRange: [0, 1], outputRange: [18, 165] }) }] }]} />
+          ) : null}
+          <View style={styles.photoBadge}>
+            <Text style={styles.photoBadgeText}>
+              {scanState === 'scanning' ? t(lang, 'aiScanningBadge')
+                : scanState === 'done' ? t(lang, 'aiEstimateBadge')
+                  : asset ? t(lang, 'yourPhotoBadge') : t(lang, 'aiScanBadge')}
+            </Text>
+          </View>
           <View style={{ position: 'absolute', left: 18, right: 18, bottom: 16 }}>
-            <Text style={styles.photoTitle}>{scanState === 'done' && scanResult ? scanResult.name : selected.name}</Text>
+            <Text style={styles.photoTitle}>{scanState === 'done' && scanResult ? scanResult.mealName : t(lang, 'aiFoodScan')}</Text>
             <Text style={styles.photoSub}>
-              {scanState === 'scanning' ? 'AI is looking at your plate…'
-                : scanState === 'done' && scanResult
-                  ? '~' + scanKcal + ' kcal · ' + (scanResult.protein ?? '—') + 'g protein · ' + (scanResult.carbs ?? '—') + 'g carbs · ' + (scanResult.fat ?? '—') + 'g fat' + (scanResult.confidence ? ' · ' + Math.round(scanResult.confidence * (scanResult.confidence <= 1 ? 100 : 1)) + '% sure' : '')
-                  : '~' + est.kcal + ' kcal · ' + est.protein + 'g protein · ' + est.carbs + 'g carbs · ' + est.fat + 'g fat (' + grams + 'g)'}
+              {scanState === 'scanning' ? t(lang, 'scanningSub')
+                : scanState === 'done' && shownTotals
+                  ? '~' + shownTotals.kcal + ' kcal · ' + formatMacro(shownTotals.protein, 'g') + ' ' + t(lang, 'protein').toLowerCase() +
+                    ' · ' + formatMacro(shownTotals.carbs, 'g') + ' ' + t(lang, 'carbs').toLowerCase() +
+                    ' · ' + formatMacro(shownTotals.fat, 'g') + ' ' + t(lang, 'fat').toLowerCase()
+                  : t(lang, 'foodScanSubtitle')}
             </Text>
           </View>
         </View>
-        <Text style={[styles.mutedSmall, { marginTop: 8 }]}>
-          {scanState === 'unavailable'
-            ? 'AI scan is unavailable right now (offline, quota, or server setup). No problem — search the desi food database below and log it manually.'
-            : 'Snap or pick a food photo and AI estimates the dish and calories. Always check the portion before logging. The photo is sent to Google Gemini for analysis; free-tier prompts may be used to improve Google\'s products.'}
-        </Text>
-        <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
-          <PillButton label="Take photo" icon="camera-outline" colors={[AMBER, ORANGE]} onPress={() => pickPhoto(true)} style={{ flex: 1 }} />
-          <PillButton label="Pick photo" icon="images-outline" colors={[VIOLET, '#6d5df0']} onPress={() => pickPhoto(false)} style={{ flex: 1 }} />
+
+        <Text style={[styles.mutedSmall, { marginTop: 12, fontFamily: BODY_B, color: INK }]}>{t(lang, 'describeOptional')}</Text>
+        <TextInput value={description} onChangeText={setDescription} placeholder={t(lang, 'describePlaceholder')}
+          placeholderTextColor={MUTED} style={[styles.input, { marginTop: 8 }]} multiline />
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+          <PillButton label={t(lang, 'capturePhoto')} icon="camera-outline" colors={[AMBER, ORANGE]} onPress={() => pickPhoto(true)} style={{ flex: 1 }} />
+          <PillButton label={t(lang, 'uploadPhoto')} icon="images-outline" colors={[VIOLET, '#6d5df0']} onPress={() => pickPhoto(false)} style={{ flex: 1 }} />
         </View>
+        <PillButton
+          label={scanState === 'scanning' ? t(lang, 'scanning') : scanState === 'done' ? t(lang, 'scanAgain') : t(lang, 'scanMeal')}
+          icon="scan-outline" disabled={!asset || scanState === 'scanning'}
+          onPress={scanState === 'done' ? () => { setAsset(null); setScanResult(null); setDescription(''); setScanState('idle'); } : runScan}
+          style={{ marginTop: 10 }} />
+        {scanState === 'scanning' ? <ActivityIndicator color={TEAL} size="large" style={{ marginTop: 14 }} /> : null}
+        {scanState === 'error' ? (
+          <View style={[styles.banner, styles.bannerAmber, { marginTop: 12, marginBottom: 0 }]}>
+            <Ionicons name="cloud-offline-outline" size={18} color={INK} />
+            <Text style={styles.bannerText}>{scanError || t(lang, 'scanFailed')}</Text>
+            {asset && asset.base64 ? (
+              <Pressable onPress={runScan}><Text style={styles.bannerAction}>{t(lang, 'retry')}</Text></Pressable>
+            ) : null}
+          </View>
+        ) : null}
+        {!signedIn ? (
+          <Text style={[styles.mutedSmall, { marginTop: 10 }]}>{t(lang, 'scanSignInBody')}</Text>
+        ) : null}
+        <Text style={[styles.mutedSmall, { marginTop: 8 }]}>{t(lang, 'scanPrivacy')}</Text>
+
         {scanState === 'done' && scanResult ? (
-          <Glass strong style={{ padding: 16, marginTop: 14 }}>
-            <Text style={styles.cardTitle}>{scanResult.name} — confirm portion</Text>
-            <Text style={[styles.mutedSmall, { marginTop: 4 }]}>
-              AI estimate{scanResult.portion ? ' for ' + scanResult.portion : ''}. Adjust grams if your plate was bigger or smaller.
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12 }}>
-              <Pressable onPress={() => setScanGrams(Math.max(20, scanGrams - 20))} style={styles.stepperBtn}><Ionicons name="remove" size={20} color={TEAL} /></Pressable>
-              <Text style={[styles.bodyText, { flex: 1, textAlign: 'center', color: INK, fontFamily: BODY_XB, fontSize: 17 }]}>{scanGrams} g · ~{scanKcal} kcal</Text>
-              <Pressable onPress={() => setScanGrams(Math.min(1200, scanGrams + 20))} style={styles.stepperBtn}><Ionicons name="add" size={20} color={TEAL} /></Pressable>
-            </View>
-            <PillButton label={'Log ' + scanResult.name} icon="checkmark" style={{ marginTop: 12 }}
-              onPress={() => ctx.logFood({ name: scanResult.name }, scanGrams, { kcal: scanKcal })} />
-          </Glass>
+          <ScanResultView ctx={ctx} result={scanResult} photoUri={asset ? asset.uri : null}
+            multiplier={multiplier} portionBusy={portionBusy} saved={scanResult.savedMealId != null}
+            onPortion={(m) => changePortion(m, scanResult.savedMealId, multiplier, setMultiplier, setPortionBusy)} />
         ) : null}
       </FadeSlide>
 
-      <FadeSlide delay={140}>
-        <Glass style={{ padding: 18, marginTop: 16 }}>
-          <Text style={styles.cardTitle}>Log a meal</Text>
-          <TextInput value={query} onChangeText={setQuery} placeholder="Search biryani, daal, roti…"
+      <FadeSlide delay={130} style={{ marginTop: 20 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={[styles.cardTitle, { fontSize: 19 }]}>{t(lang, 'mealJournal')}</Text>
+          {journalState === 'ready' ? (
+            <Text style={[styles.mutedSmall, { fontFamily: BODY_XB, color: TEAL }]}>
+              {fmt(t(lang, 'journalToday'), { count: journal.todayCount, kcal: journal.todayKcal.toLocaleString() })}
+            </Text>
+          ) : null}
+        </View>
+
+        {journalState === 'loading' ? <ActivityIndicator color={TEAL} style={{ marginTop: 18 }} /> : null}
+        {journalState === 'signedOut' ? (
+          <Glass style={{ padding: 16, marginTop: 12 }}>
+            <Text style={styles.mutedSmall}>{t(lang, 'journalSignIn')}</Text>
+          </Glass>
+        ) : null}
+        {journalState === 'error' ? (
+          <View style={[styles.banner, styles.bannerAmber, { marginTop: 12, marginBottom: 0 }]}>
+            <Ionicons name="cloud-offline-outline" size={18} color={INK} />
+            <Text style={styles.bannerText}>{t(lang, 'journalFailed')}</Text>
+            <Pressable onPress={() => loadJournal(0)}><Text style={styles.bannerAction}>{t(lang, 'retry')}</Text></Pressable>
+          </View>
+        ) : null}
+        {journalState === 'ready' && journal.meals.length === 0 ? (
+          <Glass style={{ padding: 16, marginTop: 12 }}>
+            <Text style={styles.mutedSmall}>{t(lang, 'journalEmpty')}</Text>
+          </Glass>
+        ) : null}
+        {journalState === 'ready' && journal.meals.length > 0 ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 12, rowGap: 12 }}>
+            {journal.meals.map((meal) => (
+              <Pressable key={String(meal.id)} onPress={() => openDetail(meal)} style={styles.journalCard}>
+                {meal.thumbDataUrl ? (
+                  <Image source={{ uri: meal.thumbDataUrl }} style={styles.journalThumb} resizeMode="cover" />
+                ) : (
+                  <LinearGradient colors={[TEAL, EMERALD]} style={[styles.journalThumb, { alignItems: 'center', justifyContent: 'center' }]}>
+                    <Ionicons name="restaurant" size={34} color="rgba(255,255,255,0.9)" />
+                  </LinearGradient>
+                )}
+                <View style={{ padding: 11 }}>
+                  <Text numberOfLines={2} style={{ fontFamily: BODY_XB, fontSize: 13.5, color: INK, lineHeight: 17 }}>{meal.mealName}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
+                    <Text style={{ fontFamily: BODY_XB, fontSize: 13, color: TEAL, flex: 1 }}>~{meal.kcal.toLocaleString()} kcal</Text>
+                    {meal.healthScore != null ? (
+                      <View style={{ backgroundColor: 'rgba(16,185,129,0.16)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+                        <Text style={{ fontFamily: BODY_XB, fontSize: 11, color: TEAL }}>{meal.healthScore}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {mealDateLabel(meal.createdAt) ? (
+                    <Text style={[styles.mutedSmall, { marginTop: 4, fontSize: 11 }]}>{mealDateLabel(meal.createdAt)}</Text>
+                  ) : null}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {journalState === 'ready' && journal.meals.length < journal.total ? (
+          <PillButton label={t(lang, 'loadMore')} icon="chevron-down" disabled={journalBusy}
+            onPress={() => loadJournal(journal.meals.length)} style={{ marginTop: 14 }} />
+        ) : null}
+
+        {detailState === 'loading' ? <ActivityIndicator color={TEAL} style={{ marginTop: 18 }} /> : null}
+        {detailState === 'error' ? (
+          <View style={[styles.banner, styles.bannerAmber, { marginTop: 12, marginBottom: 0 }]}>
+            <Ionicons name="cloud-offline-outline" size={18} color={INK} />
+            <Text style={styles.bannerText}>{t(lang, 'detailFailed')}</Text>
+            <Pressable onPress={() => { setDetailState('idle'); }}><Text style={styles.bannerAction}>{t(lang, 'close')}</Text></Pressable>
+          </View>
+        ) : null}
+        {detailState === 'ready' && detail ? (
+          <View style={{ marginTop: 16 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[styles.cardTitle, { fontSize: 17 }]}>{t(lang, 'mealDetail')}</Text>
+              <Pressable onPress={() => { setDetail(null); setDetailState('idle'); }} style={styles.iconBtn}>
+                <Ionicons name="close" size={19} color={INK} />
+              </Pressable>
+            </View>
+            {detail.ai ? (
+              <ScanResultView ctx={ctx} result={detail.ai} photoUri={detail.imageDataUrl}
+                multiplier={detailMultiplier} portionBusy={detailPortionBusy} saved
+                onPortion={(m) => changePortion(m, detail.id, detailMultiplier, setDetailMultiplier, setDetailPortionBusy)} />
+            ) : (
+              <Glass strong style={{ padding: 16, marginTop: 12 }}>
+                {detail.imageDataUrl ? (
+                  <Image source={{ uri: detail.imageDataUrl }} style={{ height: 190, borderRadius: 20, marginBottom: 12 }} resizeMode="cover" />
+                ) : null}
+                <Text style={styles.bigNumber}>~{detail.totalKcal.toLocaleString()} kcal</Text>
+                <Text style={[styles.mutedSmall, { marginTop: 6 }]}>{t(lang, 'estimateDisclaimer')}</Text>
+              </Glass>
+            )}
+            <Glass style={{ padding: 16, marginTop: 12 }}>
+              <Text style={[styles.mutedSmall, { fontFamily: BODY_B, color: INK }]}>{t(lang, 'editDescription')}</Text>
+              <TextInput value={editDesc} onChangeText={setEditDesc} placeholder={t(lang, 'describePlaceholder')}
+                placeholderTextColor={MUTED} style={[styles.input, { marginTop: 8 }]} multiline />
+              <PillButton label={t(lang, 'saveDescription')} icon="checkmark" disabled={editBusy}
+                onPress={saveDescription} style={{ marginTop: 12 }} />
+              <PillButton label={t(lang, 'deleteMeal')} icon="trash-outline" colors={[CORAL, '#e11d48']}
+                onPress={confirmDelete} style={{ marginTop: 10 }} />
+            </Glass>
+          </View>
+        ) : null}
+      </FadeSlide>
+
+      <FadeSlide delay={180}>
+        <Glass style={{ padding: 18, marginTop: 20 }}>
+          <Text style={styles.cardTitle}>{t(lang, 'logMeal')}</Text>
+          <TextInput value={query} onChangeText={setQuery} placeholder={t(lang, 'searchFoods')}
             placeholderTextColor={MUTED} style={[styles.input, { marginTop: 12 }]} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
             {results.slice(0, 18).map((food) => (
@@ -633,11 +1098,11 @@ function FoodScreen({ ctx }) {
             <Text style={[styles.bodyText, { flex: 1, textAlign: 'center', color: INK, fontFamily: BODY_XB, fontSize: 17 }]}>{grams} g</Text>
             <Pressable onPress={() => setGrams(Math.min(1000, grams + 20))} style={styles.stepperBtn}><Ionicons name="add" size={20} color={TEAL} /></Pressable>
           </View>
-          <PillButton label={'Log ' + selected.name + ' · ~' + est.kcal + ' kcal'} icon="restaurant-outline"
+          <PillButton label={t(lang, 'logMeal') + ' · ' + selected.name + ' · ~' + est.kcal + ' kcal'} icon="restaurant-outline"
             onPress={() => ctx.logFood(selected, grams, est)} style={{ marginTop: 14 }} />
           {ctx.foodLog.length ? (
             <View style={{ marginTop: 16 }}>
-              <Text style={styles.cardKicker}>TODAY'S MEALS · ~{ctx.foodLog.reduce((s, f) => s + (f.kcal || 0), 0)} KCAL</Text>
+              <Text style={styles.cardKicker}>{fmt(t(lang, 'journalToday'), { count: ctx.foodLog.length, kcal: ctx.foodLog.reduce((s, f) => s + (f.kcal || 0), 0) }).toUpperCase()}</Text>
               {ctx.foodLog.map((f, i) => (
                 <View key={i} style={styles.listRow}>
                   <Ionicons name="restaurant" size={17} color={EMERALD} />
@@ -650,8 +1115,8 @@ function FoodScreen({ ctx }) {
         </Glass>
       </FadeSlide>
 
-      <FadeSlide delay={200} style={{ marginTop: 16 }}>
-        <PhotoCard photo={PHOTOS.salad} title="Balance the plate" subtitle="Half vegetables, quarter protein, quarter roti or rice" badge="TIP" />
+      <FadeSlide delay={220} style={{ marginTop: 16 }}>
+        <PhotoCard photo={PHOTOS.salad} title={t(lang, 'balancePlate')} subtitle={t(lang, 'balancePlateSub')} badge={t(lang, 'tip')} />
       </FadeSlide>
     </ScrollView>
   );
@@ -1799,6 +2264,20 @@ const styles = StyleSheet.create({
   foodChipText: { fontFamily: BODY_B, fontSize: 13.5, color: INK },
   foodChipSub: { fontFamily: BODY, fontSize: 11.5, color: MUTED, marginTop: 1 },
   listRow: { flexDirection: 'row', alignItems: 'center', marginTop: 12 },
+  innerCard: {
+    backgroundColor: 'rgba(255,255,255,0.62)', borderRadius: 20, borderWidth: 1,
+    borderColor: 'rgba(11,107,92,0.12)', padding: 15,
+  },
+  scoreBadge: {
+    borderRadius: 19, paddingHorizontal: 13, paddingVertical: 9, alignItems: 'center',
+    shadowColor: TEAL, shadowOpacity: 0.25, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 4,
+  },
+  journalCard: {
+    width: '48.5%', backgroundColor: GLASS_STRONG, borderRadius: 21, overflow: 'hidden',
+    borderWidth: 1, borderColor: GLASS_BORDER,
+    shadowColor: TEAL, shadowOpacity: 0.10, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3,
+  },
+  journalThumb: { height: 98, width: '100%' },
   bubbleUser: { borderRadius: 22, borderBottomRightRadius: 7, paddingHorizontal: 16, paddingVertical: 12 },
   bubbleCoach: { borderRadius: 22, borderBottomLeftRadius: 7, paddingHorizontal: 16, paddingVertical: 12 },
   coachInputRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingBottom: 104, paddingTop: 8 },
