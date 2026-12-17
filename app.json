@@ -15,7 +15,10 @@
       ]
     },
     "extra": {
-      "apiUrl": "https://vitalhive-web.vercel.app"
+      "apiUrl": "https://vitalhive-web.vercel.app",
+      "eas": {
+        "projectId": "3f407948-fad0-47c5-b88e-2f3597b74b67"
+      }
     },
     "icon": "./assets/icon.png",
     "ios": {
@@ -64,12 +67,14 @@
     "updates": {
       "checkAutomatically": "ON_LOAD",
       "enabled": true,
-      "fallbackToCacheTimeout": 0
+      "fallbackToCacheTimeout": 0,
+      "url": "https://u.expo.dev/3f407948-fad0-47c5-b88e-2f3597b74b67"
     },
     "userInterfaceStyle": "light",
     "version": "1.0.0",
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "owner": "syntaxhive333s-team"
   }
 }
